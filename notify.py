@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+沪深300 判定结果推送（钉钉自定义机器人）
+纯标准库实现，零第三方依赖。
+
+输入：hs300_regime.py 生成的 outputs/regime_YYYYMMDD.md（即完整运行文本）
+      outputs/daily_states.csv
+      --prev  上一次提交里的 daily_states.csv（用于判断状态切换）
+
+用法：
+  python notify.py --dry-run                       # 本地预览消息，不推送
+  python notify.py --prev /tmp/daily_states_prev.csv   # 云端正式推送
+
+环境变量：
+  DINGTALK_WEBHOOK  钉钉机器人完整 URL（含 access_token）
+  DINGTALK_SECRET   加签密钥（若机器人设为"加签"安全模式则必填）
+"""
+import argparse
+import base64
+import csv
+import glob
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+OUT_DIR = os.path.join(BASE, "outputs")
+STATES_CSV = os.path.join(OUT_DIR, "daily_states.csv")
+STATE_CN = {"trend": "趋势市", "range": "震荡市", "bear": "熊市"}
+
+
+def latest_report():
+    files = sorted(glob.glob(os.path.join(OUT_DIR, "regime_*.md")))
+    if not files:
+        return None, None
+    path = files[-1]
+    with open(path, "r", encoding="utf-8") as f:
+        return path, f.read()
+
+
+def read_last(csv_path):
+    if not csv_path or not os.path.exists(csv_path):
+        return None
+    with open(csv_path, "r", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    return rows[-1] if rows else None
+
+
+def parse_report(txt):
+    m = {}
+    m["date"] = (re.search(r"数据截至\s*(\d{4}-\d{2}-\d{2})", txt) or [None, ""])[1] if re.search(r"数据截至\s*(\d{4}-\d{2}-\d{2})", txt) else ""
+    g = re.search(r"收盘\s+([\d.]+)\s+MA20\s+([\d.]+)\s+MA60\s+([\d.]+)\s+20日动量\s+([\-\d.]+)%", txt)
+    if g:
+        m["close"], m["ma20"], m["ma60"], m["mom"] = g.group(1), g.group(2), g.group(3), g.group(4)
+    g = re.search(r"原始信号\s+(\w+)\s+已确认状态\s+(\w+)", txt)
+    if g:
+        m["raw"], m["state"] = g.group(1), g.group(2)
+    g = re.search(r"已\s+(\d+)\s+个交易日", txt)
+    m["hold"] = g.group(1) if g else "?"
+    g = re.search(r"目标仓位\s+([\d.]+)", txt)
+    m["pos"] = g.group(1) if g else "?"
+    g = re.search(r"【次日开盘动作】\s*\n\s*(.+)", txt)
+    m["action"] = g.group(1).strip() if g else "见报告"
+    g = re.search(r"未确认信号：(.+)", txt)
+    m["pending"] = g.group(1).strip() if g else None
+    m["from_cache"] = "数据来自本地缓存" in txt or "回退本地缓存" in txt
+    # 最近一次状态切换（含日期与 from->to）
+    g = re.findall(r"^\s*(\d{4}-\d{2}-\d{2})\s+(\S+)\s+->\s+(\S+)\s*$", txt, re.M)
+    m["last_switch"] = g[-1] if g else None
+    return m
+
+
+def build_message(m, switched, from_state):
+    lines = ["### 沪深300 状态机 · %s" % (m.get("date") or "—")]
+    if switched:
+        lines.append("**状态切换：%s → %s**" % (STATE_CN.get(from_state, from_state), STATE_CN.get(m["state"], m["state"])))
+    lines.append("- 状态：**%s**（%s），已 %s 个交易日" % (STATE_CN.get(m["state"], m["state"]), m.get("state", "?"), m.get("hold", "?")))
+    lines.append("- 原始信号：%s ｜ 目标仓位：**%s**" % (m.get("raw", "?"), m.get("pos", "?")))
+    lines.append("- 次日开盘：**%s**" % m.get("action", "见报告"))
+    if m.get("pending"):
+        lines.append("- %s" % m["pending"])
+    lines.append("- 收盘 %s ｜ MA20 %s ｜ MA60 %s ｜ 动量 %s%%" % (
+        m.get("close", "?"), m.get("ma20", "?"), m.get("ma60", "?"), m.get("mom", "?")))
+    if m.get("from_cache"):
+        lines.append("> 数据来自缓存，实盘前需联网确认")
+    lines.append("> 仅判定汇报，未执行任何交易")
+    return "\n".join(lines)
+
+
+def dingtalk_send(webhook, secret, title, text):
+    url = webhook
+    if secret:
+        ts = str(round(time.time() * 1000))
+        sign_str = "%s\n%s" % (ts, secret)
+        sign = urllib.parse.quote_plus(base64.b64encode(
+            hmac.new(secret.encode("utf-8"), sign_str.encode("utf-8"), hashlib.sha256).digest()))
+        sep = "&" if "?" in url else "?"
+        url = "%s%stimestamp=%s&sign=%s" % (url, sep, ts, sign)
+    payload = {"msgtype": "markdown", "markdown": {"title": title, "text": text}}
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json; charset=utf-8"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--prev", help="上一次提交的 daily_states.csv 路径")
+    ap.add_argument("--dry-run", action="store_true", help="仅打印消息，不推送")
+    args = ap.parse_args()
+
+    path, txt = latest_report()
+    if not txt:
+        sys.exit("未找到 outputs/regime_*.md，请先运行 hs300_regime.py")
+    m = parse_report(txt)
+    cur = read_last(STATES_CSV)
+    if cur:
+        m["state"] = cur.get("state") or m.get("state")
+        m["date"] = cur.get("date") or m.get("date")
+        m["pos"] = cur.get("pos") or m.get("pos")
+
+    prev = read_last(args.prev)
+    switched = bool(prev and cur and prev.get("date") != cur.get("date")
+                    and prev.get("state") != cur.get("state"))
+    from_state = prev.get("state") if prev else None
+    # 仅在没有上一份状态时（首次运行）用切换日志兜底；有 prev 时完全以两日对比为准，
+    # 避免同一天重复触发时误报切换
+    if prev is None and m.get("last_switch") and m["last_switch"][0] == m.get("date"):
+        switched, from_state = True, m["last_switch"][1]
+    title = "沪深300 %s %s" % (STATE_CN.get(m["state"], m["state"]),
+                              "状态切换" if switched else "日报")
+    msg = build_message(m, switched, from_state)
+
+    if args.dry_run:
+        print("标题：", title)
+        print("-" * 60)
+        print(msg)
+        return
+    webhook = os.environ.get("DINGTALK_WEBHOOK", "").strip()
+    secret = os.environ.get("DINGTALK_SECRET", "").strip()
+    if not webhook:
+        print("[warn] 未设置 DINGTALK_WEBHOOK，跳过推送；判定已生成")
+        return
+    try:
+        print(dingtalk_send(webhook, secret, title, msg))
+    except Exception as e:
+        print("[warn] 钉钉推送失败：%s" % e)
+
+
+if __name__ == "__main__":
+    main()
