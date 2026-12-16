@@ -33,7 +33,7 @@ import webbrowser
 REPO_URL = ""          # 例：https://github.com/yourname/hs300.git
 DINGTALK_WEBHOOK = ""  # 例：https://oapi.dingtalk.com/robot/send?access_token=xxxx
 DINGTALK_SECRET = ""   # 例：SECxxxx（机器人开了"加签"才填，没开留空）
-DINGTALK_KEYWORD = ""  # 例：沪深300（机器人开了"自定义关键词"才填，填其中一个即可）
+DINGTALK_KEYWORD = "沪深300"  # 机器人自定义关键词（已设为「沪深300」，与钉钉后台保持一致）
 # ===================================================================
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -113,6 +113,8 @@ def secrets_manual(repo, webhook, secret, keyword):
         print("  ├" + "─" * 66 + "┤")
         print("  │ （机器人未开自定义关键词，DINGTALK_KEYWORD 可跳过；")
         print("  │   若开了，填其中一个关键词，消息会自动包含它）")
+    print("  ├" + "─" * 66 + "┤")
+    print("  │ PAGES_URL = 看板地址（可选，通常自动推导 https://<账号>.github.io/<仓库>/）")
     print("  └" + "─" * 66 + "┘\n")
 
 
