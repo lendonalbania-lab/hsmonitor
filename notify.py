@@ -171,22 +171,30 @@ def dingtalk_send(webhook, secret, title, text, pages_url="", image_path="", key
 
     # 图片模式：钉钉自定义关键词只校验 text.content / markdown.text，
     # image 消息没有文本字段会报 310000。故先发一条含关键词的 markdown 让校验通过，
-    # 再发图片；群内看到的是一次文字摘要 + 一张卡片图。
+    # 再逐张发图片（支持分块多图）；群内看到一次文字摘要 + 一张或多张卡片图。
     if image_path:
+        images = [image_path] if isinstance(image_path, str) else list(image_path)
         kw = kw_lead(keyword)
         lead = {"msgtype": "markdown",
                 "markdown": {"title": title, "text": "%s%s\n\n判定卡片见下图" % (kw, text)}}
         r1 = _post(url, lead)
-        r2 = _post(url, build_image_payload(image_path))
-        if _ok(r2):
-            return "markdown: %s | image: %s" % (r1, r2)
-        # 图片失败（如 body 超限）→ 自动降级为交互卡片（带看板按钮）；无看板地址则退回纯 markdown
-        print("[warn] 图片推送失败，降级为交互网页卡片：%s" % r2, file=sys.stderr)
+        results = []
+        all_ok = True
+        for img in images:
+            r = _post(url, build_image_payload(img))
+            results.append(r)
+            if not _ok(r):
+                all_ok = False
+        joined = " | ".join("image%d: %s" % (i + 1, r) for i, r in enumerate(results))
+        if all_ok:
+            return "markdown: %s | %s" % (r1, joined)
+        # 任一图片失败 → 自动降级为交互卡片（带看板按钮）；无看板地址则退回纯 markdown
+        print("[warn] 图片推送存在失败，降级为交互网页卡片：%s" % joined, file=sys.stderr)
         if pages_url:
             r3 = _post(url, _action_card_payload(title, text + "\n\n> 图片超限，已改用交互看板", pages_url))
-            return "markdown: %s | image(FAILED): %s | actionCard: %s" % (r1, r2, r3)
+            return "markdown: %s | %s | actionCard: %s" % (r1, joined, r3)
         r3 = _post(url, {"msgtype": "markdown", "markdown": {"title": title, "text": text}})
-        return "markdown: %s | image(FAILED): %s | markdown-fallback: %s" % (r1, r2, r3)
+        return "markdown: %s | %s | markdown-fallback: %s" % (r1, joined, r3)
 
     if pages_url:
         payload = _action_card_payload(title, text, pages_url)
@@ -201,7 +209,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="仅打印消息，不推送")
     ap.add_argument("--webhook", help="临时指定 webhook（本地自测用，优先级高于环境变量）")
     ap.add_argument("--pages-url", help="临时指定看板地址（本地自测用）")
-    ap.add_argument("--image", help="推送图片路径（PNG/JPG），指定后以 image 消息发送")
+    ap.add_argument("--image", action="append", default=[],
+                    help="推送图片路径，可重复指定多张分块图（PNG/JPG）")
     args = ap.parse_args()
 
     path, txt = latest_report()
@@ -234,12 +243,14 @@ def main():
 
     if args.dry_run:
         if args.image:
-            print("消息类型： image 图片")
-            print("图片路径：", args.image)
-            if os.path.exists(args.image):
-                print("图片大小：", os.path.getsize(args.image), "bytes")
-            else:
-                print("（图片不存在，正式推送会失败）")
+            print("消息类型： image 图片（%d 张）" % len(args.image))
+            for p in args.image:
+                if os.path.exists(p):
+                    blen = len(base64.b64encode(open(p, "rb").read()))
+                    print("  %s  %dB  base64=%dB %s" % (
+                        p, os.path.getsize(p), blen, "OK" if blen <= 20000 else "超限!"))
+                else:
+                    print("  %s（不存在，正式推送会失败）" % p)
         else:
             print("消息类型：", "交互卡片 actionCard" if pages_url else "markdown 文本（未推导出看板地址）")
             print("标题：", title)
@@ -252,10 +263,11 @@ def main():
     secret = os.environ.get("DINGTALK_SECRET", "").strip()
     if not webhook:
         sys.exit("[失败] 未设置 DINGTALK_WEBHOOK，无法推送；请在 GitHub Secrets 配置该变量")
-    if args.image and not os.path.exists(args.image):
-        sys.exit("[失败] 图片不存在：%s" % args.image)
+    for p in args.image:
+        if not os.path.exists(p):
+            sys.exit("[失败] 图片不存在：%s" % p)
     try:
-        print(dingtalk_send(webhook, secret, title, msg, pages_url, args.image or "", keyword))
+        print(dingtalk_send(webhook, secret, title, msg, pages_url, args.image, keyword))
     except Exception as e:
         print("[warn] 钉钉推送失败：%s" % e)
 

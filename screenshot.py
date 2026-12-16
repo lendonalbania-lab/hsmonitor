@@ -1,29 +1,32 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-把 outputs/card.html 截图为钉钉 image 消息可接受的 PNG。
+把卡片 HTML 截图为钉钉 image 消息可接受的 PNG（支持多张分块）。
 
-钉钉自定义机器人 image 消息对 base64 内容有 20000 bytes 上限，
-本脚本从较高分辨率开始，逐步降低 device scale factor，直到
-base64 长度 <= LIMIT（默认 18000，留足余量），确保任何内容
-（状态切换、未确认信号等多行文字）都能塞进限制内。
+钉钉自定义机器人 image 消息对单张 base64 有 20000 bytes 上限。
+本脚本不依赖 --force-device-scale-factor（云端 Chrome 可能忽略），
+改用注入 CSS zoom 缩放页面 + 同步缩小截图窗口，所有 Chrome 行为一致。
+从 zoom=1.0 逐步降低，直到每张 base64 <= LIMIT。
 
 纯标准库实现。用法：
-  python screenshot.py                       # 输出 outputs/card.png
-  python screenshot.py --limit 18000
-  python screenshot.py --chrome /path/to/chrome.exe
+  python screenshot.py                                  # 单张 card.html -> card.png
+  python screenshot.py --html outputs/card_top.html --out outputs/card_top.png \
+                       --html outputs/card_bottom.html --out outputs/card_bottom.png
+  python screenshot.py --chrome /usr/bin/google-chrome --limit 19000
 """
 import argparse
 import base64
 import os
+import re
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-HTML = os.path.join(BASE, "outputs", "card.html")
-OUT = os.path.join(BASE, "outputs", "card.png")
+DEFAULT_HTML = os.path.join(BASE, "outputs", "card.html")
+DEFAULT_OUT = os.path.join(BASE, "outputs", "card.png")
 
 CHROME_CANDIDATES = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -42,6 +45,29 @@ def find_chrome(explicit=""):
         if os.path.exists(p):
             return p
     return None
+
+
+def html_size(path):
+    """从 body{width:Wpx;height:Hpx} 解析原始画布尺寸。"""
+    with open(path, encoding="utf-8") as f:
+        txt = f.read()
+    m = re.search(r"body\s*\{[^}]*width\s*:\s*(\d+)px[^}]*height\s*:\s*(\d+)px", txt, re.S)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    return 820, 560
+
+
+def inject_zoom(src, dst, zoom):
+    """在 </head> 前注入 CSS zoom，让整个页面按比例缩小。"""
+    with open(src, encoding="utf-8") as f:
+        txt = f.read()
+    css = "<style>html,body{zoom:%.4f !important;}</style>" % zoom
+    if "</head>" in txt:
+        txt = txt.replace("</head>", css + "</head>", 1)
+    else:
+        txt = css + txt
+    with open(dst, "w", encoding="utf-8") as f:
+        f.write(txt)
 
 
 def png_size(path):
@@ -86,49 +112,72 @@ def b64_len(path):
         return len(base64.b64encode(f.read()))
 
 
+def shoot_one(chrome, html, out, limit, zoom_start, zoom_min, step, tmpdir):
+    if not os.path.exists(html):
+        raise SystemExit("未找到 %s，请先运行 python card.py --split" % html)
+    W, H = html_size(html)
+    tmp_html = os.path.join(tmpdir, "zoom_" + os.path.basename(html))
+    url = "file://" + os.path.abspath(tmp_html).replace("\\", "/")
+    out_abs = os.path.abspath(out)
+    os.makedirs(os.path.dirname(out_abs), exist_ok=True)
+
+    zoom = zoom_start
+    last = None
+    while zoom >= zoom_min - 1e-9:
+        inject_zoom(html, tmp_html, zoom)
+        win_w, win_h = max(1, int(W * zoom)), max(1, int(H * zoom))
+        cmd = [chrome, "--headless", "--disable-gpu", "--no-sandbox",
+               "--hide-scrollbars", "--disable-dev-shm-usage",
+               "--screenshot=%s" % out_abs,
+               "--window-size=%d,%d" % (win_w, win_h), url]
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode != 0 or not os.path.exists(out):
+            raise SystemExit("Chrome 截图失败：%s" % html)
+        recompress_png(out)
+        w, h = png_size(out)
+        blen = b64_len(out)
+        last = (zoom, w, h, os.path.getsize(out), blen)
+        print("[%s] zoom=%.2f  %dx%d  png=%dB  base64=%dB" % (
+            os.path.basename(out), zoom, w, h, last[3], blen))
+        if blen <= limit:
+            print("OK -> %s （base64 %dB，余量 %dB）" % (out, blen, 20000 - blen))
+            return True
+        zoom -= step
+    print("[warn] %s 已降到 zoom %.2f 仍超限（base64 %dB）" % (
+        os.path.basename(out), zoom_min, last[4]), file=sys.stderr)
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=OUT)
-    ap.add_argument("--html", default=HTML)
+    ap.add_argument("--html", action="append", default=None,
+                    help="输入 HTML，可重复多次（与 --out 一一对应）")
+    ap.add_argument("--out", action="append", default=None,
+                    help="输出 PNG，可重复多次（与 --html 一一对应）")
     ap.add_argument("--limit", type=int, default=19000,
-                    help="base64 长度上限，默认 19000（钉钉硬限 20000，留 1000 余量）")
-    ap.add_argument("--scale-start", type=float, default=0.7)
-    ap.add_argument("--scale-min", type=float, default=0.35)
+                    help="单张 base64 上限，默认 19000（钉钉硬限 20000）")
+    ap.add_argument("--zoom-start", type=float, default=1.0)
+    ap.add_argument("--zoom-min", type=float, default=0.35)
+    ap.add_argument("--step", type=float, default=0.05)
     ap.add_argument("--chrome", default=os.environ.get("CHROME_PATH", ""))
     args = ap.parse_args()
 
-    if not os.path.exists(args.html):
-        raise SystemExit("未找到 %s，请先运行 python card.py" % args.html)
+    htmls = args.html or [DEFAULT_HTML]
+    outs = args.out or [DEFAULT_OUT]
+    if len(htmls) != len(outs):
+        raise SystemExit("--html 与 --out 数量必须一致")
     chrome = find_chrome(args.chrome)
     if not chrome:
         raise SystemExit("未找到 Chrome/Chromium，请用 --chrome 指定路径")
-    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
 
-    url = "file://" + os.path.abspath(args.html).replace("\\", "/")
-    scale = args.scale_start
-    last = None
-    while scale >= args.scale_min - 1e-9:
-        cmd = [chrome, "--headless", "--disable-gpu", "--no-sandbox",
-               "--hide-scrollbars", "--disable-dev-shm-usage",
-               "--force-device-scale-factor=%s" % scale,
-               "--screenshot=%s" % args.out,
-               "--window-size=820,560", url]
-        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if r.returncode != 0 or not os.path.exists(args.out):
-            raise SystemExit("Chrome 截图失败")
-        recompress_png(args.out)
-        w, h = png_size(args.out)
-        blen = b64_len(args.out)
-        last = (scale, w, h, os.path.getsize(args.out), blen)
-        print("scale=%.2f  %dx%d  png=%dB  base64=%dB" % (scale, w, h, last[3], blen))
-        if blen <= args.limit:
-            print("OK -> %s （base64 %dB，余量 %dB）" % (
-                args.out, blen, 20000 - blen))
-            return
-        scale -= 0.05
-
-    raise SystemExit("已降到最小 scale %.2f 仍超限（base64 %dB），请精简卡片内容" % (
-        args.scale_min, last[4]))
+    ok = True
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for html, out in zip(htmls, outs):
+            if not shoot_one(chrome, html, out, args.limit,
+                             args.zoom_start, args.zoom_min, args.step, tmpdir):
+                ok = False
+    if not ok:
+        raise SystemExit("至少一张图片压缩后仍超限，请进一步精简卡片内容")
 
 
 if __name__ == "__main__":
