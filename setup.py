@@ -33,6 +33,7 @@ import webbrowser
 REPO_URL = ""          # 例：https://github.com/yourname/hs300.git
 DINGTALK_WEBHOOK = ""  # 例：https://oapi.dingtalk.com/robot/send?access_token=xxxx
 DINGTALK_SECRET = ""   # 例：SECxxxx（机器人开了"加签"才填，没开留空）
+DINGTALK_KEYWORD = ""  # 例：沪深300（机器人开了"自定义关键词"才填，填其中一个即可）
 # ===================================================================
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -72,17 +73,19 @@ def git_setup(repo):
     print("  仓库推送完成")
 
 
-def secrets_via_gh(webhook, secret):
+def secrets_via_gh(webhook, secret, keyword):
     if shutil.which("gh") is None:
         return False
     print("\n[2/3] 检测到 gh CLI，自动写入 Secrets")
     run(["gh", "secret", "set", "DINGTALK_WEBHOOK", "--body", webhook])
     if secret:
         run(["gh", "secret", "set", "DINGTALK_SECRET", "--body", secret])
+    if keyword:
+        run(["gh", "secret", "set", "DINGTALK_KEYWORD", "--body", keyword])
     return True
 
 
-def secrets_manual(repo, webhook, secret):
+def secrets_manual(repo, webhook, secret, keyword):
     owner, name = parse_repo(repo)
     url = ("https://github.com/%s/%s/settings/secrets/actions/new"
            % (owner, name)) if owner and name else "https://github.com/settings/secrets"
@@ -102,10 +105,18 @@ def secrets_manual(repo, webhook, secret):
         print("  │ Value: %s" % secret)
     else:
         print("  │ （机器人未开加签，DINGTALK_SECRET 可跳过）")
+    if keyword:
+        print("  ├" + "─" * 66 + "┤")
+        print("  │ Name:  DINGTALK_KEYWORD")
+        print("  │ Value: %s" % keyword)
+    else:
+        print("  ├" + "─" * 66 + "┤")
+        print("  │ （机器人未开自定义关键词，DINGTALK_KEYWORD 可跳过；")
+        print("  │   若开了，填其中一个关键词，消息会自动包含它）")
     print("  └" + "─" * 66 + "┘\n")
 
 
-def inline_credentials(webhook, secret):
+def inline_credentials(webhook, secret, keyword):
     print("\n[warning] --inline：凭证将明文写入 workflow 并提交进仓库历史")
     ans = input("  确认仓库是私有的且接受凭证入库？输入 yes 继续：").strip().lower()
     if ans != "yes":
@@ -114,6 +125,7 @@ def inline_credentials(webhook, secret):
         txt = f.read()
     txt = txt.replace("${{ secrets.DINGTALK_WEBHOOK }}", webhook)
     txt = txt.replace("${{ secrets.DINGTALK_SECRET }}", secret or "")
+    txt = txt.replace("${{ secrets.DINGTALK_KEYWORD }}", keyword or "")
     with open(WORKFLOW, "w", encoding="utf-8") as f:
         f.write(txt)
     run(["git", "add", ".github/workflows/hs300_daily.yml"])
@@ -140,6 +152,7 @@ def main():
     ap.add_argument("--repo", default=REPO_URL)
     ap.add_argument("--webhook", default=DINGTALK_WEBHOOK)
     ap.add_argument("--secret", default=DINGTALK_SECRET)
+    ap.add_argument("--keyword", default=DINGTALK_KEYWORD)
     ap.add_argument("--inline", action="store_true", help="凭证明文写入 workflow（仅私有仓库）")
     args = ap.parse_args()
 
@@ -153,11 +166,12 @@ def main():
     if "oapi.dingtalk.com" not in hook:
         sys.exit("[失败] Webhook 不像钉钉地址：%s" % hook)
 
+    secret, keyword = args.secret.strip(), args.keyword.strip()
     git_setup(repo)
     if args.inline:
-        inline_credentials(hook, args.secret.strip())
-    elif not secrets_via_gh(hook, args.secret.strip()):
-        secrets_manual(repo, hook, args.secret.strip())
+        inline_credentials(hook, secret, keyword)
+    elif not secrets_via_gh(hook, secret, keyword):
+        secrets_manual(repo, hook, secret, keyword)
     open_pages(repo)
     print("\n完成。之后每个交易日 16:30（北京）会自动运行并推送钉钉。")
 
