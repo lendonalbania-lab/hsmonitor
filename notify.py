@@ -77,8 +77,10 @@ def parse_report(txt):
     return m
 
 
-def build_message(m, switched, from_state):
-    lines = ["### 沪深300 状态机 · %s" % (m.get("date") or "—")]
+def build_message(m, switched, from_state, keyword=""):
+    head = "### %s 沪深300 状态机 · %s" % (keyword, m.get("date") or "—") if keyword \
+        else "### 沪深300 状态机 · %s" % (m.get("date") or "—")
+    lines = [head]
     if switched:
         lines.append("**状态切换：%s → %s**" % (STATE_CN.get(from_state, from_state), STATE_CN.get(m["state"], m["state"])))
     lines.append("- 状态：**%s**（%s），已 %s 个交易日" % (STATE_CN.get(m["state"], m["state"]), m.get("state", "?"), m.get("hold", "?")))
@@ -134,9 +136,11 @@ def main():
     # 避免同一天重复触发时误报切换
     if prev is None and m.get("last_switch") and m["last_switch"][0] == m.get("date"):
         switched, from_state = True, m["last_switch"][1]
-    title = "沪深300 %s %s" % (STATE_CN.get(m["state"], m["state"]),
-                              "状态切换" if switched else "日报")
-    msg = build_message(m, switched, from_state)
+    keyword = os.environ.get("DINGTALK_KEYWORD", "").strip()
+    title = "%s沪深300 %s %s" % ((keyword + " ") if keyword else "",
+                                STATE_CN.get(m["state"], m["state"]),
+                                "状态切换" if switched else "日报")
+    msg = build_message(m, switched, from_state, keyword)
 
     if args.dry_run:
         print("标题：", title)
