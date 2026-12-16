@@ -35,12 +35,29 @@ jobs:
       - name: Run regime
         run: python hs300_regime.py
 
+      # 生成判定卡片 HTML 并用无头 Chrome 截图（ubuntu-latest 自带 Chrome）
+      - name: Install CJK font
+        run: |
+          if ! fc-list :lang=zh | grep -qi cjk; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
+          fi
+
+      - name: Render card image
+        run: |
+          python card.py --prev /tmp/daily_states_prev.csv
+          google-chrome --headless --disable-gpu --no-sandbox --hide-scrollbars \
+            --screenshot=outputs/card.png --window-size=820,560 \
+            "file://$PWD/outputs/card.html"
+          test -s outputs/card.png
+
       - name: Notify DingTalk
         env:
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
           DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
           DINGTALK_KEYWORD: ${{ secrets.DINGTALK_KEYWORD }}
-        run: python notify.py --prev /tmp/daily_states_prev.csv
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PAGES_URL: ${{ secrets.PAGES_URL }}
+        run: python notify.py --prev /tmp/daily_states_prev.csv --image outputs/card.png
 
       - name: Commit results
         run: |
