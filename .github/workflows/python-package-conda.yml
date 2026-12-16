@@ -42,12 +42,14 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
           fi
 
-      - name: Render card image
+      - name: Render card images (split)
         run: |
-          python card.py --prev /tmp/daily_states_prev.csv
-          # 自动缩放截图：循环降分辨率直到 base64 <= 19000B（钉钉 image 硬限 20000B）
-          python screenshot.py --chrome /usr/bin/google-chrome
-          test -s outputs/card.png
+          # 拆成上下两张，各内容减半，规避钉钉 image 单张 20KB 上限
+          python card.py --prev /tmp/daily_states_prev.csv --split
+          python screenshot.py --chrome /usr/bin/google-chrome \
+            --html outputs/card_top.html --out outputs/card_top.png \
+            --html outputs/card_bottom.html --out outputs/card_bottom.png
+          test -s outputs/card_top.png && test -s outputs/card_bottom.png
 
       - name: Notify DingTalk
         env:
@@ -56,7 +58,9 @@ jobs:
           DINGTALK_KEYWORD: ${{ secrets.DINGTALK_KEYWORD }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PAGES_URL: ${{ secrets.PAGES_URL }}
-        run: python notify.py --prev /tmp/daily_states_prev.csv --image outputs/card.png
+        run: |
+          python notify.py --prev /tmp/daily_states_prev.csv \
+            --image outputs/card_top.png --image outputs/card_bottom.png
 
       - name: Commit results
         run: |
