@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:820px;height:560px;font-family:"Microsoft YaHei","Noto Sans CJK SC","PingFang SC",sans-serif;
+ background:#f5f6f8;color:#1f2328;overflow:hidden}
+.bar{height:10px;background:#d99a2b}
+.wrap{padding:30px 40px}
+.hd{font-size:22px;font-weight:700;color:#d99a2b}
+.dt{font-size:14px;color:#6b7280;margin-top:6px}
+.badge{display:inline-block;margin-top:26px;padding:10px 22px;border-radius:12px;
+ background:#d99a2b;color:#fff;font-size:26px;font-weight:700}
+.switch{margin-top:14px;font-size:17px;color:#d94a3d;font-weight:700}
+.pos{margin-top:26px;display:flex;align-items:baseline;gap:14px}
+.pos .k{font-size:16px;color:#6b7280}
+.pos .v{font-size:52px;font-weight:700;color:#d99a2b;letter-spacing:-1px}
+.act{margin-top:16px;padding:14px 18px;background:#fff;border:1px solid #e5e7eb;
+ border-radius:10px;font-size:18px}
+.act b{color:#d99a2b}
+.grid{margin-top:22px;display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.cell{background:#fff;border:1px solid #eef0f3;border-radius:10px;padding:12px}
+.cell .l{font-size:12px;color:#8b939c}
+.cell .n{font-size:20px;font-weight:700;margin-top:4px}
+.pending{margin-top:16px;font-size:14px;color:#8a6116;background:#fff8e6;
+ border:1px solid #f5e0a8;border-radius:8px;padding:8px 12px}
+.warn{margin-top:10px;font-size:14px;color:#8a6116}
+.ft{margin-top:24px;font-size:12px;color:#9aa3ad}
+</style></head><body>
+<div class="bar"></div>
+<div class="wrap">
+  <div class="hd">沪深300 市场状态机</div>
+  <div class="dt">数据截至 2026-12-16　·　收盘判定 / 次日开盘执行</div>
+  <div class="badge">震荡市</div>
+  
+  <div class="pos"><span class="k">目标仓位</span><span class="v">0.5</span></div>
+  <div class="act">次日开盘 <b>调仓当前仓位至 0.5（震荡市）</b></div>
+  <div class="grid">
+    <div class="cell"><div class="l">收盘</div><div class="n">3995.20</div></div>
+    <div class="cell"><div class="l">MA20</div><div class="n">4002.85</div></div>
+    <div class="cell"><div class="l">MA60</div><div class="n">4127.75</div></div>
+    <div class="cell"><div class="l">20日动量</div><div class="n">0.29%</div></div>
+  </div>
+  
+  
+  <div class="ft">仅判定汇报，未执行任何交易</div>
+</div>
+</body></html>
