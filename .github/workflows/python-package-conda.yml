@@ -45,9 +45,8 @@ jobs:
       - name: Render card image
         run: |
           python card.py --prev /tmp/daily_states_prev.csv
-          google-chrome --headless --disable-gpu --no-sandbox --hide-scrollbars \
-            --screenshot=outputs/card.png --window-size=820,560 \
-            "file://$PWD/outputs/card.html"
+          # 自动缩放截图：循环降分辨率直到 base64 <= 19000B（钉钉 image 硬限 20000B）
+          python screenshot.py --chrome /usr/bin/google-chrome
           test -s outputs/card.png
 
       - name: Notify DingTalk
