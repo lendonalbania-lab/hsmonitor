@@ -138,6 +138,27 @@ def _post(url, payload):
         return r.read().decode("utf-8", "replace")
 
 
+def _ok(resp):
+    """钉钉响应是否成功：errcode==0。解析失败按成功处理，避免误判重发。"""
+    try:
+        return json.loads(resp).get("errcode") == 0
+    except Exception:
+        return True
+
+
+def _action_card_payload(title, text, pages_url):
+    return {
+        "msgtype": "actionCard",
+        "actionCard": {
+            "title": title,
+            "text": text,
+            "btnOrientation": "0",
+            "singleTitle": "查看看板",
+            "singleURL": pages_url,
+        },
+    }
+
+
 def dingtalk_send(webhook, secret, title, text, pages_url="", image_path="", keyword=""):
     url = webhook
     if secret:
@@ -157,19 +178,18 @@ def dingtalk_send(webhook, secret, title, text, pages_url="", image_path="", key
                 "markdown": {"title": title, "text": "%s%s\n\n判定卡片见下图" % (kw, text)}}
         r1 = _post(url, lead)
         r2 = _post(url, build_image_payload(image_path))
-        return "markdown: %s | image: %s" % (r1, r2)
+        if _ok(r2):
+            return "markdown: %s | image: %s" % (r1, r2)
+        # 图片失败（如 body 超限）→ 自动降级为交互卡片（带看板按钮）；无看板地址则退回纯 markdown
+        print("[warn] 图片推送失败，降级为交互网页卡片：%s" % r2, file=sys.stderr)
+        if pages_url:
+            r3 = _post(url, _action_card_payload(title, text + "\n\n> 图片超限，已改用交互看板", pages_url))
+            return "markdown: %s | image(FAILED): %s | actionCard: %s" % (r1, r2, r3)
+        r3 = _post(url, {"msgtype": "markdown", "markdown": {"title": title, "text": text}})
+        return "markdown: %s | image(FAILED): %s | markdown-fallback: %s" % (r1, r2, r3)
 
     if pages_url:
-        payload = {
-            "msgtype": "actionCard",
-            "actionCard": {
-                "title": title,
-                "text": text,
-                "btnOrientation": "0",
-                "singleTitle": "查看看板",
-                "singleURL": pages_url,
-            },
-        }
+        payload = _action_card_payload(title, text, pages_url)
     else:
         payload = {"msgtype": "markdown", "markdown": {"title": title, "text": text}}
     return _post(url, payload)
